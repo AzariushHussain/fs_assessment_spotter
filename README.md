@@ -75,14 +75,15 @@ docker compose run --rm --no-deps --build backend uv run --no-sync python manage
 
 The command looks up Portland and Seattle and requests a sample truck route for an hour from now. It reports missing configuration, denied access, provider failures, or success without displaying the key. Django's regular health endpoint still checks that Django is running.
 
-`GET /api/routes/` takes `origin` and `destination` as address or place text, and `departure_time` as an ISO 8601 timestamp with a timezone offset. From PowerShell, try the endpoint through the frontend's local proxy.
+`GET /api/routes/` takes `origin` and `destination` as address or place text, and `departure_time` as an ISO 8601 timestamp with a timezone offset. Set `checkpoint_interval_miles` to `10`, `25`, or `50`. The default is `25`. From PowerShell, try the endpoint through the frontend's local proxy.
 
 ```powershell
 $departure = (Get-Date).ToUniversalTime().AddHours(2).ToString("o")
 $query = @(
     "--data-urlencode", "origin=Portland, OR",
     "--data-urlencode", "destination=Seattle, WA",
-    "--data-urlencode", "departure_time=$departure"
+    "--data-urlencode", "departure_time=$departure",
+    "--data-urlencode", "checkpoint_interval_miles=25"
 )
 curl.exe --get http://127.0.0.1:5173/api/routes/ @query
 ```
@@ -90,6 +91,12 @@ curl.exe --get http://127.0.0.1:5173/api/routes/ @query
 Django resolves both locations through TomTom Geocoding and uses the preferred road access point when available. It sends those coordinates and the departure time to TomTom Routing v1 in commercial truck mode, requesting the primary route and two alternatives. The request uses general commercial truck access rules. Applying restrictions for a specific truck also requires its total vehicle weight and dimensions.
 
 Each returned option includes a route ID for that response, distance in miles, travel time in minutes, and a GeoJSON LineString in longitude/latitude order. Django joins overlapping leg endpoints, removes duplicate shapes, and excludes routes where TomTom flags a section as unavailable to the requested travel mode. A successful response can contain zero to three options.
+
+### Checkpoint placement and arrival times
+
+Each route includes a `checkpoints` array with cumulative `mile`, `longitude`, `latitude`, and a UTC `eta` for each point. The array starts at mile 0 and ends at the actual route distance. A 60-mile route with a 25-mile interval has checkpoints at miles 0, 25, 50, and 60.
+
+Django requests TomTom's cumulative distance and elapsed time along the route. It interpolates between those points using the distances along the road shape. `checkpoint_timing` is `tomtom_progress` when those values are usable. If progress is missing or inconsistent, Django places checkpoints along the same shape and estimates times in proportion to distance using the route totals. That estimate is labeled `distance_proportional`.
 
 The endpoint returns `400` for invalid input, `404` for an unresolved place, `503` when the TomTom key is missing, and `502` for an upstream failure. The backend tests exercise these responses and check that the key stays out of the response.
 

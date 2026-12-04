@@ -8,6 +8,8 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
 
+from .checkpoints import METERS_PER_MILE
+
 
 ORIGIN = (-122.6754, 45.5166)
 WAYPOINT = (-122.7, 46.2)
@@ -56,13 +58,13 @@ class RouteOptionsTests(SimpleTestCase):
     def setUp(self):
         self.urlopen = self.enterContext(patch("api.tomtom.urlopen"))
 
-    def request_routes(self, provider_response):
+    def request_routes(self, provider_response, **query):
         self.urlopen.side_effect = [
             response_body(ORIGIN_MATCH),
             response_body(DESTINATION_MATCH),
             provider_response,
         ]
-        return self.client.get("/api/routes/", QUERY)
+        return self.client.get("/api/routes/", {**QUERY, **query})
 
     def test_geocodes_and_returns_three_truck_options_at_requested_time(self):
         response = self.request_routes(response_body({
@@ -102,10 +104,12 @@ class RouteOptionsTests(SimpleTestCase):
             "vehicleCommercial": ["true"],
             "maxAlternatives": ["2"],
             "routeRepresentation": ["polyline"],
+            "extendedRouteRepresentation": ["distance", "travelTime"],
             "sectionType": ["travelMode"],
             "key": ["test-key"],
         })
         data = response.json()
+        self.assertEqual(data["checkpoint_interval_miles"], 25)
         self.assertEqual(data["origin"]["label"], "Portland, OR, USA")
         self.assertEqual(data["destination"]["label"], "Seattle, WA, USA")
         self.assertEqual(
@@ -115,11 +119,56 @@ class RouteOptionsTests(SimpleTestCase):
         primary = data["routes"][0]
         self.assertAlmostEqual(primary["distance_miles"], 99.419390758)
         self.assertEqual(primary["duration_minutes"], 160)
+        self.assertEqual(primary["checkpoint_timing"], "distance_proportional")
+        self.assertEqual(
+            [point["mile"] for point in primary["checkpoints"]],
+            [0, 25, 50, 75, primary["distance_miles"]],
+        )
         self.assertEqual(primary["geometry"], {
             "type": "LineString",
             "coordinates": [[-122.6754, 45.5166], [-122.7, 46.2], [-122.3321, 47.6062]],
         })
         self.assertNotIn("test-key", response.content.decode())
+
+    def test_checkpoint_progress_indexes_align_across_a_shared_leg_endpoint(self):
+        sample = route([ORIGIN, WAYPOINT], [WAYPOINT, DESTINATION],
+                       meters=60 * METERS_PER_MILE, seconds=3_600)
+        sample["progress"] = [
+            {"pointIndex": 0, "distanceInMeters": 0, "travelTimeInSeconds": 0},
+            {"pointIndex": 1, "distanceInMeters": 10 * METERS_PER_MILE, "travelTimeInSeconds": 900},
+            {"pointIndex": 3, "distanceInMeters": 60 * METERS_PER_MILE, "travelTimeInSeconds": 3_600},
+        ]
+        response = self.request_routes(
+            response_body({"routes": [sample]}), checkpoint_interval_miles=10
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["checkpoint_interval_miles"], 10)
+        option = data["routes"][0]
+        self.assertEqual(option["checkpoint_timing"], "tomtom_progress")
+        self.assertEqual(option["checkpoints"][1], {
+            "mile": 10,
+            "longitude": WAYPOINT[0],
+            "latitude": WAYPOINT[1],
+            "eta": "2027-01-15T16:45:00+00:00",
+        })
+        self.assertEqual(option["checkpoints"][-1]["eta"], "2027-01-15T17:30:00+00:00")
+
+    def test_invalid_provider_progress_uses_labeled_route_total_fallback(self):
+        sample = route([ORIGIN, DESTINATION])
+        sample["progress"] = [
+            {"pointIndex": 0, "distanceInMeters": 0, "travelTimeInSeconds": 0},
+            {"pointIndex": 3, "distanceInMeters": 160_000, "travelTimeInSeconds": 9_600},
+        ]
+        response = self.request_routes(
+            response_body({"routes": [sample]}), checkpoint_interval_miles=50
+        )
+
+        self.assertEqual(response.status_code, 200)
+        option = response.json()["routes"][0]
+        self.assertEqual(option["checkpoint_timing"], "distance_proportional")
+        self.assertEqual([point["mile"] for point in option["checkpoints"][:-1]], [0, 50])
 
     def test_unsupported_truck_segments_and_duplicate_shapes_leave_fewer_options(self):
         usable = route([ORIGIN, WAYPOINT, DESTINATION])
@@ -159,6 +208,8 @@ class RouteOptionsTests(SimpleTestCase):
             {"destination": "A" * 257},
             {"departure_time": "2027-01-15T08:30:00"},
             {"departure_time": "invalid"},
+            {"checkpoint_interval_miles": "0"},
+            {"checkpoint_interval_miles": "12"},
         ):
             with self.subTest(overrides=overrides):
                 response = self.client.get("/api/routes/", {**QUERY, **overrides})

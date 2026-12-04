@@ -1,15 +1,17 @@
 import json
 from datetime import datetime
 from http.client import HTTPException
-from math import isfinite
+from itertools import pairwise
+from math import isclose, isfinite
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .checkpoints import METERS_PER_MILE, RouteProgress, sample_checkpoints
+
 
 GEOCODE_URL = "https://api.tomtom.com/maps/orbis/places/geocode"
 ROUTES_URL = "https://api.tomtom.com/routing/1/calculateRoute"
-METERS_PER_MILE = 1609.344
 
 
 class TomTomServiceError(Exception):
@@ -32,27 +34,83 @@ def _coordinates(longitude, latitude):
     return longitude, latitude
 
 
-def _route_summary(route):
+def _read_progress(route, point_count, distance, duration):
+    try:
+        anchors = tuple(
+            RouteProgress(
+                point["pointIndex"], point["distanceInMeters"], point["travelTimeInSeconds"]
+            )
+            for point in _records(route.get("progress", []))
+        )
+        if len(anchors) < 2 or anchors[0] != RouteProgress(0, 0, 0):
+            return ()
+        end = anchors[-1]
+        if (
+            end.point_index != point_count - 1
+            or not isclose(end.distance_meters, distance, rel_tol=0, abs_tol=1)
+            or not isclose(end.elapsed_seconds, duration, rel_tol=0, abs_tol=1)
+        ):
+            return ()
+
+        # Use the route summary's totals at the destination.
+        anchors = (*anchors[:-1], RouteProgress(point_count - 1, distance, duration))
+        for start, end in pairwise(anchors):
+            if not (
+                type(start.point_index) is int
+                and type(end.point_index) is int
+                and start.point_index < end.point_index
+                and start.distance_meters <= end.distance_meters
+                and start.elapsed_seconds <= end.elapsed_seconds
+            ):
+                return ()
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return ()
+    return anchors
+
+
+def _route_summary(route, departure_time, checkpoint_interval_miles):
     distance = route["summary"]["lengthInMeters"]
     duration = route["summary"]["travelTimeInSeconds"]
     if not all(isfinite(value) and value > 0 for value in (distance, duration)):
         raise ValueError("TomTom returned an invalid route summary")
 
-    coordinates = []
-    for leg in _records(route["legs"]):
-        for point in _records(leg["points"]):
-            coordinate = _coordinates(point["longitude"], point["latitude"])
-            if not coordinates or coordinates[-1] != coordinate:
-                coordinates.append(coordinate)
+    raw_coordinates = tuple(
+        _coordinates(point["longitude"], point["latitude"])
+        for leg in _records(route["legs"])
+        for point in _records(leg["points"])
+    )
+    coordinates = tuple(
+        coordinate for index, coordinate in enumerate(raw_coordinates)
+        if index == 0 or coordinate != raw_coordinates[index - 1]
+    )
 
     if len(coordinates) < 2:
         raise ValueError("TomTom returned an incomplete route shape")
 
-    return {
+    summary = {
         "distance_miles": distance / METERS_PER_MILE,
         "duration_minutes": duration / 60,
-        "geometry": {"type": "LineString", "coordinates": tuple(coordinates)},
+        "geometry": {"type": "LineString", "coordinates": coordinates},
     }
+    if checkpoint_interval_miles is not None:
+        progress = _read_progress(route, len(coordinates), distance, duration)
+        sample_coordinates = coordinates
+        if not progress and len(raw_coordinates) != len(coordinates):
+            progress = _read_progress(route, len(raw_coordinates), distance, duration)
+            if progress:
+                sample_coordinates = raw_coordinates
+        summary["checkpoint_timing"] = (
+            "tomtom_progress" if progress else "distance_proportional"
+        )
+        summary["checkpoints"] = sample_checkpoints(
+            sample_coordinates,
+            route_meters=distance,
+            duration_seconds=duration,
+            departure_time=departure_time,
+            interval_miles=checkpoint_interval_miles,
+            progress=progress,
+        )
+    return summary
 
 
 def _error_code(response):
@@ -117,10 +175,12 @@ class TomTomClient:
 
         return {"label": label, "latitude": latitude, "longitude": longitude}
 
-    def truck_routes(self, origin, destination, departure_time: datetime):
+    def truck_routes(
+        self, origin, destination, departure_time: datetime, *, checkpoint_interval_miles=None
+    ):
         start = f"{origin['latitude']:.7f},{origin['longitude']:.7f}"
         end = f"{destination['latitude']:.7f},{destination['longitude']:.7f}"
-        parameters = urlencode({
+        parameters = {
             "key": self.api_key,
             "departAt": departure_time.isoformat(),
             "travelMode": "truck",
@@ -128,8 +188,11 @@ class TomTomClient:
             "maxAlternatives": 2,
             "routeRepresentation": "polyline",
             "sectionType": "travelMode",
-        })
-        payload = _request(f"{ROUTES_URL}/{start}:{end}/json?{parameters}")
+        }
+        if checkpoint_interval_miles is not None:
+            parameters["extendedRouteRepresentation"] = ["distance", "travelTime"]
+        query = urlencode(parameters, doseq=True)
+        payload = _request(f"{ROUTES_URL}/{start}:{end}/json?{query}")
         routes = []
         seen_shapes = set()
         try:
@@ -137,7 +200,7 @@ class TomTomClient:
                 sections = _records(route.get("sections", []))
                 if any(section.get("travelMode") == "other" for section in sections):
                     continue
-                candidate = _route_summary(route)
+                candidate = _route_summary(route, departure_time, checkpoint_interval_miles)
                 shape = candidate["geometry"]["coordinates"]
                 if shape in seen_shapes:
                     continue
