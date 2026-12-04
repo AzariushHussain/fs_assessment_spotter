@@ -40,6 +40,29 @@ uv run python manage.py startapp api
 
 The settings read the secret key, debug flag, allowed hosts, and optional SQLite path from environment variables. The Docker backend applies Django's built-in migrations before starting, and Compose keeps the development SQLite database in a named volume so it survives rebuilds.
 
+## Weather risk and route recommendation
+
+The backend scores each checkpoint using wind in mph, rain and snow in inches per hour, and load weight in pounds. Each condition gets a risk level. The load rules can raise the wind level, and the highest of the three levels becomes the checkpoint risk.
+
+| Condition | Low | Moderate | High | Severe | No Travel |
+| --- | --- | --- | --- | --- | --- |
+| Wind (mph) | <25 | 25 to <35 | 35 to <45 | 45 to <55 | ≥55 |
+| Rain (in/hr) | <0.10 | 0.10 to <0.25 | 0.25 to <0.50 | 0.50 through 1.00 | >1.00 |
+| Snow (in/hr) | <0.5 | 0.5 to <1.0 | 1.0 to <2.0 | 2.0 through 3.0 | >3.0 |
+
+Wind at or above 55 mph is No Travel at any load. Loads strictly above 30,000 lb raise Severe wind to No Travel. Loads strictly above 40,000 lb raise High wind to Severe. Each load rule uses the original wind band, so 35 mph with a 45,000 lb load is Severe.
+
+Routes use ordered checkpoints from mile 0 to the destination. Each segment takes the higher risk of its two endpoints and contributes its actual length to that risk level. Average risk uses scores from 0 for Low to 4 for No Travel. The calculation multiplies each score by its miles, adds those totals, then divides by route length.
+
+Routes with a No Travel checkpoint are ineligible for recommendation. Among eligible routes, the backend compares these values in order.
+
+1. Fewest Severe miles
+2. Fewest High miles
+3. Lowest distance-weighted average risk
+4. Shortest travel time
+
+Exact ties keep the original route order. When every route is ineligible, the result has no recommendation. The risk module takes checkpoint weather as input, so the rules can be tested with sample data before geocoding, routing, and forecast integration.
+
 ## Review milestones
 
 1. Docker development setup and frontend-to-API health check.
