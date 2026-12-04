@@ -63,6 +63,36 @@ Routes with a No Travel checkpoint are ineligible for recommendation. Among elig
 
 Exact ties keep the original route order. When every route is ineligible, the result has no recommendation. The risk module takes checkpoint weather as input, so the rules can be tested with sample data before geocoding, routing, and forecast integration.
 
+## TomTom geocoding and truck routes
+
+Create a [TomTom account](https://my.tomtom.com/) on its [Start building plan](https://docs.tomtom.com/pricing), which requires no payment card. Copy `.env.example` to `.env` at the project root and set `TOMTOM_API_KEY` to your key from **API & SDK Keys**. Compose passes the key to Django. The local `.env` file is ignored by Git.
+
+Run the key check from the project root.
+
+```sh
+docker compose run --rm --no-deps --build backend uv run --no-sync python manage.py check_tomtom
+```
+
+The command looks up Portland and Seattle and requests a sample truck route for an hour from now. It reports missing configuration, denied access, provider failures, or success without displaying the key. Django's regular health endpoint still checks that Django is running.
+
+`GET /api/routes/` takes `origin` and `destination` as address or place text, and `departure_time` as an ISO 8601 timestamp with a timezone offset. From PowerShell, try the endpoint through the frontend's local proxy.
+
+```powershell
+$departure = (Get-Date).ToUniversalTime().AddHours(2).ToString("o")
+$query = @(
+    "--data-urlencode", "origin=Portland, OR",
+    "--data-urlencode", "destination=Seattle, WA",
+    "--data-urlencode", "departure_time=$departure"
+)
+curl.exe --get http://127.0.0.1:5173/api/routes/ @query
+```
+
+Django resolves both locations through TomTom Geocoding and uses the preferred road access point when available. It sends those coordinates and the departure time to TomTom Routing v1 in commercial truck mode, requesting the primary route and two alternatives. The request uses general commercial truck access rules. Applying restrictions for a specific truck also requires its total vehicle weight and dimensions.
+
+Each returned option includes a route ID for that response, distance in miles, travel time in minutes, and a GeoJSON LineString in longitude/latitude order. Django joins overlapping leg endpoints, removes duplicate shapes, and excludes routes where TomTom flags a section as unavailable to the requested travel mode. A successful response can contain zero to three options.
+
+The endpoint returns `400` for invalid input, `404` for an unresolved place, `503` when the TomTom key is missing, and `502` for an upstream failure. The backend tests exercise these responses and check that the key stays out of the response.
+
 ## Review milestones
 
 1. Docker development setup and frontend-to-API health check.

@@ -32,6 +32,7 @@ SECRET_KEY = os.environ.get(
 ALLOWED_HOSTS = os.environ.get(
     "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1"
 ).split(",")
+TOMTOM_API_KEY = os.environ.get("TOMTOM_API_KEY", "").strip()
 
 
 # Application definition

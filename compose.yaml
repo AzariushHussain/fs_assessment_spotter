@@ -4,6 +4,7 @@ services:
     environment:
       DJANGO_DEBUG: "1"
       DJANGO_SQLITE_PATH: /var/lib/django/db.sqlite3
+      TOMTOM_API_KEY: ${TOMTOM_API_KEY:-}
     volumes:
       - django-data:/var/lib/django
     healthcheck:
