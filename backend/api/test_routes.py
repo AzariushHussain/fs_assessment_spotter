@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from io import BytesIO, StringIO
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -9,6 +10,7 @@ from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
 
 from .checkpoints import METERS_PER_MILE
+from .test_open_meteo import NOW, forecast_document
 
 
 ORIGIN = (-122.6754, 45.5166)
@@ -47,6 +49,24 @@ def route(*legs, meters=160_000, seconds=9_600):
             for points in legs
         ],
     }
+
+
+def weather_route(waypoint, seconds):
+    sample = route([ORIGIN, waypoint, DESTINATION], meters=50 * METERS_PER_MILE, seconds=seconds)
+    sample["progress"] = [
+        {"pointIndex": 0, "distanceInMeters": 0, "travelTimeInSeconds": 0},
+        {
+            "pointIndex": 1,
+            "distanceInMeters": 25 * METERS_PER_MILE,
+            "travelTimeInSeconds": seconds / 2,
+        },
+        {
+            "pointIndex": 2,
+            "distanceInMeters": 50 * METERS_PER_MILE,
+            "travelTimeInSeconds": seconds,
+        },
+    ]
+    return sample
 
 
 def response_body(payload):
@@ -128,7 +148,66 @@ class RouteOptionsTests(SimpleTestCase):
             "type": "LineString",
             "coordinates": [[-122.6754, 45.5166], [-122.7, 46.2], [-122.3321, 47.6062]],
         })
+        self.assertNotIn("recommended_route_id", data)
         self.assertNotIn("test-key", response.content.decode())
+
+    @patch("api.open_meteo.urlopen")
+    def test_weather_scoring_recommends_an_eligible_route_with_complete_data(self, meteo):
+        def sample_weather(url, *, timeout):
+            query = parse_qs(urlsplit(url).query)
+            start = datetime.fromisoformat(query["start_hour"][0]).replace(tzinfo=UTC)
+            end = datetime.fromisoformat(query["end_hour"][0]).replace(tzinfo=UTC)
+            hours = int((end - start).total_seconds() // 3600) + 1
+            midpoint_winds = {46.2: 45, 46.3: 10, 46.4: None}
+            return response_body([
+                forecast_document(start, [midpoint_winds.get(float(latitude), 10)] * hours)
+                for latitude in query["latitude"][0].split(",")
+            ])
+
+        meteo.side_effect = sample_weather
+        options = [
+            weather_route((-122.7, 46.2), 3_600),
+            weather_route((-122.0, 46.3), 10_800),
+            weather_route((-123.5, 46.4), 5_400),
+        ]
+        with patch("api.route_weather.datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            response = self.request_routes(response_body({"routes": options}), load_lb=30_001)
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["load_lb"], 30_001)
+        self.assertEqual(data["recommended_route_id"], "route-2")
+        blocked, eligible, incomplete = data["routes"]
+        self.assertEqual(blocked["checkpoints"][1]["risk"], "no_travel")
+        self.assertFalse(blocked["risk_summary"]["is_eligible"])
+        self.assertEqual(blocked["risk_summary"]["miles_by_risk"]["no_travel"], 50)
+        self.assertEqual(eligible["weather_status"], "complete")
+        self.assertEqual(eligible["checkpoints"][1]["weather"]["wind_mph"], 10)
+        self.assertEqual(eligible["risk_summary"]["miles_by_risk"]["low"], 50)
+        self.assertTrue(eligible["risk_summary"]["is_eligible"])
+        self.assertEqual(incomplete["weather_status"], "incomplete")
+        self.assertIsNone(incomplete["risk_summary"])
+        self.assertEqual(incomplete["checkpoints"][0]["risk"], "low")
+        self.assertIsNone(incomplete["checkpoints"][1]["weather"])
+        self.assertIsNone(incomplete["checkpoints"][1]["risk"])
+        meteo.assert_called_once()
+
+    @patch("api.open_meteo.urlopen", side_effect=URLError("Forecast unavailable"))
+    def test_forecast_failure_returns_route_geometry_and_no_recommendation(self, meteo):
+        sample = route([ORIGIN, DESTINATION])
+        with patch("api.route_weather.datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            response = self.request_routes(response_body({"routes": [sample]}), load_lb=0)
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data["recommended_route_id"])
+        option = data["routes"][0]
+        self.assertEqual(option["weather_status"], "incomplete")
+        self.assertEqual(option["geometry"]["coordinates"], [list(ORIGIN), list(DESTINATION)])
+        self.assertTrue(all(checkpoint["weather"] is None for checkpoint in option["checkpoints"]))
+        meteo.assert_called_once()
 
     def test_checkpoint_progress_indexes_align_across_a_shared_leg_endpoint(self):
         sample = route([ORIGIN, WAYPOINT], [WAYPOINT, DESTINATION],
@@ -210,6 +289,9 @@ class RouteOptionsTests(SimpleTestCase):
             {"departure_time": "invalid"},
             {"checkpoint_interval_miles": "0"},
             {"checkpoint_interval_miles": "12"},
+            {"load_lb": "-1"},
+            {"load_lb": "NaN"},
+            {"load_lb": ""},
         ):
             with self.subTest(overrides=overrides):
                 response = self.client.get("/api/routes/", {**QUERY, **overrides})

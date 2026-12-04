@@ -1,10 +1,12 @@
 from datetime import UTC, datetime
+from math import isfinite
 
 from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET, require_safe
 
 from .checkpoints import CHECKPOINT_INTERVALS
+from .route_weather import score_route_options
 from .tomtom import TomTomClient, TomTomServiceError
 
 
@@ -42,6 +44,16 @@ def route_options(request):
             {"error": "checkpoint_interval_miles must be 10, 25, or 50."}, status=400
         )
 
+    requested_load = request.GET.get("load_lb")
+    try:
+        load_lb = float(requested_load) if requested_load is not None else None
+        if load_lb is not None and (not isfinite(load_lb) or load_lb < 0):
+            raise ValueError("Invalid load weight")
+    except ValueError:
+        return JsonResponse(
+            {"error": "load_lb must be a finite, nonnegative weight in pounds."}, status=400
+        )
+
     if not settings.TOMTOM_API_KEY:
         return JsonResponse({"error": "Truck routing is currently unavailable."}, status=503)
 
@@ -59,9 +71,14 @@ def route_options(request):
     except TomTomServiceError:
         return JsonResponse({"error": "TomTom could not provide routes right now."}, status=502)
 
-    return JsonResponse({
+    data = {
         "origin": origin,
         "destination": destination,
         "checkpoint_interval_miles": checkpoint_interval_miles,
         "routes": routes,
-    })
+    }
+    if load_lb is not None:
+        scored_routes, recommended_id = score_route_options(routes, load_lb=load_lb)
+        data.update(load_lb=load_lb, routes=scored_routes, recommended_route_id=recommended_id)
+
+    return JsonResponse(data)

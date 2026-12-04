@@ -61,7 +61,7 @@ Routes with a No Travel checkpoint are ineligible for recommendation. Among elig
 3. Lowest distance-weighted average risk
 4. Shortest travel time
 
-Exact ties keep the original route order. When every route is ineligible, the result has no recommendation. The risk module takes checkpoint weather as input, so the rules can be tested with sample data before geocoding, routing, and forecast integration.
+Exact ties keep the original route order. When every route is ineligible, the result has no recommendation. The risk module accepts checkpoint weather directly so its rules can be tested independently of the providers.
 
 ## TomTom geocoding and truck routes
 
@@ -83,7 +83,8 @@ $query = @(
     "--data-urlencode", "origin=Portland, OR",
     "--data-urlencode", "destination=Seattle, WA",
     "--data-urlencode", "departure_time=$departure",
-    "--data-urlencode", "checkpoint_interval_miles=25"
+    "--data-urlencode", "checkpoint_interval_miles=25",
+    "--data-urlencode", "load_lb=30000"
 )
 curl.exe --get http://127.0.0.1:5173/api/routes/ @query
 ```
@@ -97,6 +98,14 @@ Each returned option includes a route ID for that response, distance in miles, t
 Each route includes a `checkpoints` array with cumulative `mile`, `longitude`, `latitude`, and a UTC `eta` for each point. The array starts at mile 0 and ends at the actual route distance. A 60-mile route with a 25-mile interval has checkpoints at miles 0, 25, 50, and 60.
 
 Django requests TomTom's cumulative distance and elapsed time along the route. It interpolates between those points using the distances along the road shape. `checkpoint_timing` is `tomtom_progress` when those values are usable. If progress is missing or inconsistent, Django places checkpoints along the same shape and estimates times in proportion to distance using the route totals. That estimate is labeled `distance_proportional`.
+
+### Forecasts and scored routes
+
+Include `load_lb` as a finite, nonnegative cargo weight in pounds to request weather scoring. With the parameter omitted, the endpoint returns route geometry and checkpoint ETAs.
+
+Django batches checkpoint locations through the [Open-Meteo Forecast API](https://open-meteo.com/en/docs) in UTC. For wind, it interpolates between the hourly readings around each ETA. Rain and showers are added together before conversion from millimeters to inches. Snowfall is converted from centimeters to inches. Both precipitation amounts come from the hour containing the ETA. Open-Meteo labels that amount with the timestamp at the end of the hour.
+
+Each scored checkpoint has a `weather` object and a `risk` level. When a forecast is unavailable, both fields are `null` for that checkpoint. Routes with complete weather have a `risk_summary` with miles by risk level, a distance-weighted average risk, and a recommendation eligibility flag. Incomplete routes keep their geometry and available checkpoint scores. Their `weather_status` is `incomplete`, and their `risk_summary` is `null`. The response returns `recommended_route_id` when a complete, eligible route wins, or `null` when none qualify.
 
 The endpoint returns `400` for invalid input, `404` for an unresolved place, `503` when the TomTom key is missing, and `502` for an upstream failure. The backend tests exercise these responses and check that the key stays out of the response.
 
