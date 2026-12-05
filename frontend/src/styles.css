@@ -228,12 +228,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   position: sticky;
   top: 1rem;
   min-height: 32rem;
-  height: clamp(32rem, calc(100dvh - 7rem), 52rem);
   overflow: hidden;
   background: #e8eff2;
 }
 
-.map-viewport,
+.map-viewport {
+  position: relative;
+  height: clamp(32rem, calc(100dvh - 7rem), 52rem);
+}
+
+.map-panel[data-forecast='true'] .map-viewport {
+  height: clamp(26rem, calc(100dvh - 16rem), 45rem);
+}
+
 .map-panel .map-canvas {
   position: absolute;
   inset: 0;
@@ -270,6 +277,67 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+}
+
+.forecast-controls {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.9rem 1.1rem;
+  border-top: 1px solid var(--outline);
+  background: var(--surface);
+}
+
+.forecast-heading,
+.forecast-time,
+.forecast-ticks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.forecast-heading h2 {
+  font-size: 1rem;
+}
+
+.forecast-heading button {
+  min-height: 2rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--outline);
+  border-radius: 0.4rem;
+  color: var(--accent);
+  background: #f4f8fa;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.forecast-time {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.forecast-time span {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.forecast-controls input[type='range'] {
+  width: 100%;
+  min-height: 1.65rem;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.forecast-ticks,
+.forecast-note,
+.forecast-status {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.forecast-status {
+  margin-top: 0.2rem;
 }
 
 .risk-dot {
@@ -434,11 +502,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
     position: relative;
     top: auto;
     min-height: 0;
-    height: auto;
   }
 
-  .map-viewport {
-    position: relative;
+  .map-viewport,
+  .map-panel[data-forecast='true'] .map-viewport {
     min-height: 20rem;
     height: min(65vw, 30rem);
   }

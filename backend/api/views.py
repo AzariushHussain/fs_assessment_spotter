@@ -54,6 +54,13 @@ def route_options(request):
             {"error": "load_lb must be a finite, nonnegative weight in pounds."}, status=400
         )
 
+    forecast_requested = request.GET.get("include_forecast", "0")
+    if forecast_requested not in ("0", "1") or (forecast_requested == "1" and load_lb is None):
+        return JsonResponse(
+            {"error": "Use include_forecast=1 with load_lb to request the forecast heatmap."},
+            status=400,
+        )
+
     if not settings.TOMTOM_API_KEY:
         return JsonResponse({"error": "Truck routing is currently unavailable."}, status=503)
 
@@ -78,7 +85,8 @@ def route_options(request):
         "routes": routes,
     }
     if load_lb is not None:
-        scored_routes, recommended_id = score_route_options(routes, load_lb=load_lb)
-        data.update(load_lb=load_lb, routes=scored_routes, recommended_route_id=recommended_id)
+        data.update(score_route_options(
+            routes, load_lb=load_lb, include_forecast=forecast_requested == "1"
+        ))
 
     return JsonResponse(data)

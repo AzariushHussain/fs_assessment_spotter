@@ -9,6 +9,7 @@ export default function App() {
   const [apiStatus, setApiStatus] = useState('Checking API connection…')
   const [trip, setTrip] = useState(null)
   const [selectedRouteId, setSelectedRouteId] = useState(null)
+  const [forecastHour, setForecastHour] = useState(0)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
   const activeRequest = useRef(null)
@@ -44,9 +45,10 @@ export default function App() {
     setError('')
     setTrip(null)
     setSelectedRouteId(null)
+    setForecastHour(0)
 
     try {
-      const query = new URLSearchParams(criteria)
+      const query = new URLSearchParams({ ...criteria, include_forecast: '1' })
       const response = await fetch(`/api/routes/?${query}`, { signal: request.signal })
       const data = await response.json().catch(() => null)
       if (!response.ok || !Array.isArray(data?.routes)) {
@@ -79,12 +81,19 @@ export default function App() {
       </header>
       <main className="workspace">
         <TripForm onSubmit={planTrip} isLoading={isLoading} error={error} />
-        <section className="map-panel" aria-label="Trip map">
+        <section
+          className="map-panel"
+          aria-label="Trip map"
+          data-forecast={Boolean(trip?.forecast?.points?.length)}
+        >
           <Suspense fallback={<p className="map-message">Loading map…</p>}>
             <RouteMap
               routes={trip?.routes ?? EMPTY_ROUTES}
               selectedRouteId={selectedRouteId}
               recommendedRouteId={trip?.recommended_route_id}
+              forecast={trip?.forecast}
+              forecastHour={forecastHour}
+              onForecastHourChange={setForecastHour}
               onSelectRoute={setSelectedRouteId}
             />
           </Suspense>

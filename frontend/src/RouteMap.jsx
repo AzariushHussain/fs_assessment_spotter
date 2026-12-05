@@ -2,18 +2,42 @@ import { useEffect, useRef, useState } from 'react'
 import { LngLatBounds, Map, NavigationControl, Popup, setWorkerUrl } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
+import ForecastControls from './ForecastControls.jsx'
 import { formatEta, formatNumber, riskStyle, RISK_LEVELS, routeColor } from './routePresentation'
 
 setWorkerUrl(workerUrl)
 
 const ROUTE_LAYER = 'trip-routes'
 const CHECKPOINT_LAYER = 'trip-checkpoints'
+const FORECAST_SOURCE = 'corridor-forecast'
+const FORECAST_COLORS = ['low', 'moderate', 'high', 'severe', 'no_travel']
+  .map((risk) => RISK_LEVELS[risk].color)
 
 function featureCollection(features = []) {
   return { type: 'FeatureCollection', features }
 }
 
 function installLayers(map) {
+  map.addSource(FORECAST_SOURCE, { type: 'geojson', data: featureCollection() })
+  const firstLabel = map.getStyle().layers.find((layer) => layer.type === 'symbol')?.id
+  // Nearby samples can strengthen a shade without changing its risk category.
+  FORECAST_COLORS.forEach((color, risk) => {
+    map.addLayer({
+      id: `forecast-risk-${risk}`,
+      type: 'heatmap',
+      source: FORECAST_SOURCE,
+      filter: ['==', ['get', 'risk'], risk],
+      paint: {
+        'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 2, 12, 5, 34, 8, 64, 12, 90],
+        'heatmap-opacity': 0.66,
+        'heatmap-color': [
+          'interpolate', ['linear'], ['heatmap-density'],
+          0, 'rgba(0, 0, 0, 0)', 0.55, color, 1, color,
+        ],
+      },
+    }, firstLabel)
+  })
+
   map.addSource(ROUTE_LAYER, {
     type: 'geojson',
     data: featureCollection(),
@@ -108,11 +132,29 @@ function mapFeatures(routes, selectedRouteId, recommendedRouteId) {
   return { lines: featureCollection(lines), checkpoints: featureCollection(checkpoints) }
 }
 
-export default function RouteMap({ routes, selectedRouteId, recommendedRouteId, onSelectRoute }) {
+function forecastFeatures(forecast, hour) {
+  const features = []
+  for (const point of forecast.points) {
+    const risk = point.risk_by_hour[hour]
+    if (!Number.isInteger(risk) || risk < 0 || risk >= FORECAST_COLORS.length) continue
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [point.longitude, point.latitude] },
+      properties: { risk },
+    })
+  }
+  return featureCollection(features)
+}
+
+export default function RouteMap({
+  routes, selectedRouteId, recommendedRouteId, onSelectRoute,
+  forecast, forecastHour, onForecastHourChange,
+}) {
   const container = useRef(null)
   const mapRef = useRef(null)
   const popupRef = useRef(null)
   const [status, setStatus] = useState('loading')
+  const [heatmapVisible, setHeatmapVisible] = useState(true)
 
   useEffect(() => {
     let map
@@ -130,6 +172,8 @@ export default function RouteMap({ routes, selectedRouteId, recommendedRouteId, 
     }
 
     mapRef.current = map
+    const resizeObserver = new ResizeObserver(() => map.resize())
+    resizeObserver.observe(container.current)
     const popup = new Popup({ offset: 12, maxWidth: '245px' })
     popupRef.current = popup
     map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
@@ -164,6 +208,7 @@ export default function RouteMap({ routes, selectedRouteId, recommendedRouteId, 
     })
 
     return () => {
+      resizeObserver.disconnect()
       popup.remove()
       map.remove()
       mapRef.current = null
@@ -180,6 +225,17 @@ export default function RouteMap({ routes, selectedRouteId, recommendedRouteId, 
 
   useEffect(() => {
     if (status !== 'ready') return
+    const source = mapRef.current.getSource(FORECAST_SOURCE)
+    const frame = requestAnimationFrame(() => {
+      source.setData(forecast && heatmapVisible
+        ? forecastFeatures(forecast, forecastHour)
+        : featureCollection())
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [status, forecast, forecastHour, heatmapVisible])
+
+  useEffect(() => {
+    if (status !== 'ready') return
     popupRef.current?.remove()
     if (routes.length === 0) return
     const bounds = new LngLatBounds()
@@ -191,6 +247,7 @@ export default function RouteMap({ routes, selectedRouteId, recommendedRouteId, 
       }
     }
     const map = mapRef.current
+    map.resize()
     const padding = map.getContainer().clientWidth < 540
       ? { top: 44, bottom: 88, left: 40, right: 40 }
       : 56
@@ -218,6 +275,15 @@ export default function RouteMap({ routes, selectedRouteId, recommendedRouteId, 
             </li>
           ))}
         </ul>
+      )}
+      {forecast?.points?.length > 0 && (
+        <ForecastControls
+          forecast={forecast}
+          hour={forecastHour}
+          visible={heatmapVisible}
+          onHourChange={onForecastHourChange}
+          onToggle={() => setHeatmapVisible((visible) => !visible)}
+        />
       )}
     </>
   )

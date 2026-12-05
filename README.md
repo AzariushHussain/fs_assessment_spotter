@@ -84,7 +84,8 @@ $query = @(
     "--data-urlencode", "destination=Seattle, WA",
     "--data-urlencode", "departure_time=$departure",
     "--data-urlencode", "checkpoint_interval_miles=25",
-    "--data-urlencode", "load_lb=30000"
+    "--data-urlencode", "load_lb=30000",
+    "--data-urlencode", "include_forecast=1"
 )
 curl.exe --get http://127.0.0.1:5173/api/routes/ @query
 ```
@@ -114,6 +115,12 @@ The endpoint returns `400` for invalid input, `404` for an unresolved place, `50
 The React form sends the trip details to `/api/routes/`. It displays departure times in the browser's local time zone and sends the selected time to Django in UTC.
 
 MapLibre draws all routes and color-coded checkpoints over the [OpenFreeMap](https://openfreemap.org/) basemap. Click a route or its summary to select it. Click a checkpoint on the map to see the ETA, risk, and weather readings. The selected route also has a checkpoint table and a breakdown of risk miles. A route with incomplete weather remains visible and shows which checkpoints have forecasts.
+
+### 0–48 hour forecast heatmap
+
+The trip form requests `include_forecast=1` with the cargo weight. The response contains the current UTC forecast hour as `forecast.start_time` and 49 values per corridor point, indexed from +0 to +48 hours. The points follow all route shapes, using approximately 10-mile spacing with an even cap of 60 locations per route for long trips.
+
+Heatmap samples share the Open-Meteo batches used for checkpoint ETAs. Each sample uses the same weather and load rules to produce a score from 0 to 4, or `null` when weather is unavailable. MapLibre shades the corridor with the existing risk colors and leaves missing samples unshaded. The slider switches between the loaded hours and displays the selected time in the browser's local time zone. Checkpoint markers and route recommendations continue to use the weather at the respective arrival times.
 
 ## Review milestones
 

@@ -56,25 +56,30 @@ def _precipitation_risk(
     return RiskLevel(bisect_right(lower_bounds, rate))
 
 
-def classify_checkpoint(checkpoint: WeatherCheckpoint, *, load_lb: float) -> RiskLevel:
+def classify_weather(
+    wind_mph: float, rain_in_per_hour: float, snow_in_per_hour: float, *, load_lb: float
+) -> RiskLevel:
     _require_nonnegative(load_lb, "load_lb")
-    _require_nonnegative(checkpoint.wind_mph, "wind_mph")
-    _require_nonnegative(checkpoint.rain_in_per_hour, "rain_in_per_hour")
-    _require_nonnegative(checkpoint.snow_in_per_hour, "snow_in_per_hour")
+    _require_nonnegative(wind_mph, "wind_mph")
+    _require_nonnegative(rain_in_per_hour, "rain_in_per_hour")
+    _require_nonnegative(snow_in_per_hour, "snow_in_per_hour")
 
-    wind_risk = RiskLevel(bisect_right((25, 35, 45, 55), checkpoint.wind_mph))
+    wind_risk = RiskLevel(bisect_right((25, 35, 45, 55), wind_mph))
     if wind_risk == RiskLevel.SEVERE and load_lb > 30_000:
         wind_risk = RiskLevel.NO_TRAVEL
     elif wind_risk == RiskLevel.HIGH and load_lb > 40_000:
         wind_risk = RiskLevel.SEVERE
 
-    rain_risk = _precipitation_risk(
-        checkpoint.rain_in_per_hour, (0.10, 0.25, 0.50), 1.00
-    )
-    snow_risk = _precipitation_risk(
-        checkpoint.snow_in_per_hour, (0.5, 1.0, 2.0), 3.0
-    )
+    rain_risk = _precipitation_risk(rain_in_per_hour, (0.10, 0.25, 0.50), 1.00)
+    snow_risk = _precipitation_risk(snow_in_per_hour, (0.5, 1.0, 2.0), 3.0)
     return max(wind_risk, rain_risk, snow_risk)
+
+
+def classify_checkpoint(checkpoint: WeatherCheckpoint, *, load_lb: float) -> RiskLevel:
+    return classify_weather(
+        checkpoint.wind_mph, checkpoint.rain_in_per_hour, checkpoint.snow_in_per_hour,
+        load_lb=load_lb,
+    )
 
 
 def assess_route(

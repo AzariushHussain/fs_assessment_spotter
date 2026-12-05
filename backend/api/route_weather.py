@@ -2,6 +2,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from itertools import chain
 
+from .corridor_forecast import corridor_forecast_points, describe_corridor_forecast
 from .open_meteo import ForecastPoint, forecast_at_checkpoints
 from .risk import WeatherCheckpoint, assess_route, classify_checkpoint, recommend_route
 
@@ -59,9 +60,13 @@ def _score_route(route, readings, load_lb):
     }, assessment
 
 
-def score_route_options(routes, *, load_lb):
+def score_route_options(routes, *, load_lb, include_forecast=False):
+    now = datetime.now(UTC)
     points_by_route = [_forecast_points(route) for route in routes]
-    forecasts = forecast_at_checkpoints(chain.from_iterable(points_by_route), now=datetime.now(UTC))
+    start_time = now.replace(minute=0, second=0, microsecond=0)
+    corridor = corridor_forecast_points(routes, start_time) if include_forecast else {}
+    all_points = chain.from_iterable(chain(points_by_route, corridor.values()))
+    forecasts = forecast_at_checkpoints(all_points, now=now)
 
     scored_routes = []
     assessments = []
@@ -74,4 +79,13 @@ def score_route_options(routes, *, load_lb):
             assessments.append(assessment)
 
     recommended = recommend_route(assessments)
-    return scored_routes, recommended.route_id if recommended is not None else None
+    result = {
+        "load_lb": load_lb,
+        "routes": scored_routes,
+        "recommended_route_id": recommended.route_id if recommended is not None else None,
+    }
+    if include_forecast:
+        result["forecast"] = describe_corridor_forecast(
+            corridor, forecasts, start_time=start_time, load_lb=load_lb
+        )
+    return result

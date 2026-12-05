@@ -186,11 +186,49 @@ class RouteOptionsTests(SimpleTestCase):
         self.assertEqual(eligible["checkpoints"][1]["weather"]["wind_mph"], 10)
         self.assertEqual(eligible["risk_summary"]["miles_by_risk"]["low"], 50)
         self.assertTrue(eligible["risk_summary"]["is_eligible"])
+        self.assertNotIn("forecast", data)
         self.assertEqual(incomplete["weather_status"], "incomplete")
         self.assertIsNone(incomplete["risk_summary"])
         self.assertEqual(incomplete["checkpoints"][0]["risk"], "low")
         self.assertIsNone(incomplete["checkpoints"][1]["weather"])
         self.assertIsNone(incomplete["checkpoints"][1]["risk"])
+        meteo.assert_called_once()
+
+    @patch("api.open_meteo.urlopen")
+    def test_corridor_hours_share_a_weather_batch_and_keep_eta_ranking(self, meteo):
+        def sample_weather(url, *, timeout):
+            query = parse_qs(urlsplit(url).query)
+            start = datetime.fromisoformat(query["start_hour"][0]).replace(tzinfo=UTC)
+            end = datetime.fromisoformat(query["end_hour"][0]).replace(tzinfo=UTC)
+            hours = int((end - start).total_seconds() // 3600) + 1
+            self.assertEqual(hours, 50)
+            wind = [10] * hours
+            wind[0] = 45
+            wind[48] = 35
+            return response_body([
+                forecast_document(start, wind) for _ in query["latitude"][0].split(",")
+            ])
+
+        meteo.side_effect = sample_weather
+        sample = weather_route(WAYPOINT, 3_600)
+        with patch("api.route_weather.datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            response = self.request_routes(
+                response_body({"routes": [sample]}), load_lb=30_001, include_forecast=1
+            )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["recommended_route_id"], "route-1")
+        self.assertTrue(data["routes"][0]["risk_summary"]["is_eligible"])
+        forecast = data["forecast"]
+        self.assertEqual(forecast["start_time"], NOW.isoformat())
+        self.assertEqual(forecast["hour_count"], 49)
+        self.assertGreater(len(forecast["points"]), len(data["routes"][0]["checkpoints"]))
+        for point in forecast["points"]:
+            self.assertEqual(len(point["risk_by_hour"]), 49)
+            self.assertEqual(point["risk_by_hour"][0], 4)
+            self.assertEqual(point["risk_by_hour"][48], 2)
         meteo.assert_called_once()
 
     @patch("api.open_meteo.urlopen", side_effect=URLError("Forecast unavailable"))
@@ -292,6 +330,8 @@ class RouteOptionsTests(SimpleTestCase):
             {"load_lb": "-1"},
             {"load_lb": "NaN"},
             {"load_lb": ""},
+            {"include_forecast": "1"},
+            {"include_forecast": "yes", "load_lb": "1"},
         ):
             with self.subTest(overrides=overrides):
                 response = self.client.get("/api/routes/", {**QUERY, **overrides})
