@@ -10,7 +10,7 @@ With Docker and Compose running, start both services from the repository root.
 docker compose up --build
 ```
 
-Open [the app](http://127.0.0.1:5173). The page should show **API connected**. To check the JSON response directly, open [the health endpoint](http://127.0.0.1:5173/api/health/).
+Open [the app](http://127.0.0.1:5173) and use **Compare routes** to plan a trip. Live route comparisons require the TomTom key configured below. The page shows **API connected** once Django responds to [the health check](http://127.0.0.1:5173/api/health/).
 
 Rerun the build command after source or dependency changes. Stop both services with `docker compose down`.
 
@@ -108,6 +108,12 @@ Django batches checkpoint locations through the [Open-Meteo Forecast API](https:
 Each scored checkpoint has a `weather` object and a `risk` level. When a forecast is unavailable, both fields are `null` for that checkpoint. Routes with complete weather have a `risk_summary` with miles by risk level, a distance-weighted average risk, and a recommendation eligibility flag. Incomplete routes keep their geometry and available checkpoint scores. Their `weather_status` is `incomplete`, and their `risk_summary` is `null`. The response returns `recommended_route_id` when a complete, eligible route wins, or `null` when none qualify.
 
 The endpoint returns `400` for invalid input, `404` for an unresolved place, `503` when the TomTom key is missing, and `502` for an upstream failure. The backend tests exercise these responses and check that the key stays out of the response.
+
+## Trip planner and route map
+
+The React form sends the trip details to `/api/routes/`. It displays departure times in the browser's local time zone and sends the selected time to Django in UTC.
+
+MapLibre draws all routes and color-coded checkpoints over the [OpenFreeMap](https://openfreemap.org/) basemap. Click a route or its summary to select it. Click a checkpoint on the map to see the ETA, risk, and weather readings. The selected route also has a checkpoint table and a breakdown of risk miles. A route with incomplete weather remains visible and shows which checkpoints have forecasts.
 
 ## Review milestones
 

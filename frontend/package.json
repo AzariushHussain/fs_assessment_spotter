@@ -8,6 +8,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "maplibre-gl": "^6.21.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
