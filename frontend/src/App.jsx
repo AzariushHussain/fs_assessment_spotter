@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import RouteResults from './RouteResults.jsx'
 import TripForm from './TripForm.jsx'
+import { loadTripWeather } from './tripWeather'
 
 const RouteMap = lazy(() => import('./RouteMap.jsx'))
 const EMPTY_ROUTES = []
@@ -48,15 +49,24 @@ export default function App() {
     setForecastHour(0)
 
     try {
-      const query = new URLSearchParams({ ...criteria, include_forecast: '1' })
+      const query = new URLSearchParams({ ...criteria, include_forecast: '1', weather_source: 'browser' })
       const response = await fetch(`/api/routes/?${query}`, { signal: request.signal })
       const data = await response.json().catch(() => null)
       if (!response.ok || !Array.isArray(data?.routes)) {
         throw new Error(data?.error || 'Could not load routes. Try again.')
       }
+      let result = data
+      if (data.weather_request) {
+        try {
+          result = await loadTripWeather(data, request.signal)
+        } catch {
+          if (request.signal.aborted) return
+          setError('Could not score route weather. Route options are still available.')
+        }
+      }
       if (request.signal.aborted) return
-      setTrip(data)
-      setSelectedRouteId(data.recommended_route_id ?? data.routes[0]?.id ?? null)
+      setTrip(result)
+      setSelectedRouteId(result.recommended_route_id ?? result.routes[0]?.id ?? null)
     } catch (failure) {
       if (!request.signal.aborted) setError(failure.message || 'Could not load routes.')
     } finally {

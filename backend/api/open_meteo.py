@@ -45,7 +45,7 @@ def _read_forecast(request):
         return read_response_json(response)
 
 
-def _fetch_hourly(locations, start_hour, end_hour):
+def _forecast_url(locations, start_hour, end_hour):
     query = urlencode({
         "latitude": ",".join(str(latitude) for latitude, _ in locations),
         "longitude": ",".join(str(longitude) for _, longitude in locations),
@@ -57,7 +57,11 @@ def _fetch_hourly(locations, start_hour, end_hour):
         "start_hour": _hour_string(start_hour),
         "end_hour": _hour_string(end_hour),
     })
-    request = Request(f"{FORECAST_URL}?{query}", headers={"Accept-Encoding": "gzip"})
+    return f"{FORECAST_URL}?{query}"
+
+
+def _fetch_hourly(url):
+    request = Request(url, headers={"Accept-Encoding": "gzip"})
     try:
         try:
             payload = _read_forecast(request)
@@ -69,8 +73,8 @@ def _fetch_hourly(locations, start_hour, end_hour):
     except (OSError, HTTPException, EOFError, ValueError, ZlibError) as error:
         LOGGER.warning("Open-Meteo forecast batch failed: %s", type(error).__name__)
     else:
-        return payload if isinstance(payload, list) else [payload]
-    return []
+        return payload
+    return None
 
 
 def _hourly_rows(payload):
@@ -129,10 +133,7 @@ def _sample_hour(rows, hour, arrival):
     )
 
 
-def forecast_at_checkpoints(
-    points: Iterable[ForecastPoint], *, now: datetime
-) -> dict[ForecastPoint, WeatherReading]:
-    """Return readings for checkpoints covered by the hourly forecast."""
+def _forecast_batches(points: Iterable[ForecastPoint], now: datetime):
     midnight = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     first_hour = int(midnight.timestamp())
     end_of_forecast = first_hour + FORECAST_DAYS * 24 * SECONDS_PER_HOUR
@@ -145,18 +146,32 @@ def forecast_at_checkpoints(
             location = (round(point.latitude, 5), round(point.longitude, 5))
             by_location[location].append((point, hour, arrival))
 
-    readings = {}
     locations = sorted(by_location, key=lambda location: min(
         hour for _, hour, _ in by_location[location]
     ))
     for batch in batched(locations, LOCATIONS_PER_REQUEST):
         hours = [hour for location in batch for _, hour, _ in by_location[location]]
-        forecasts = _fetch_hourly(batch, min(hours), max(hours) + SECONDS_PER_HOUR)
-        if len(forecasts) != len(batch):
+        url = _forecast_url(batch, min(hours), max(hours) + SECONDS_PER_HOUR)
+        yield url, [by_location[location] for location in batch]
+
+
+def forecast_urls(points, *, now):
+    return [url for url, _ in _forecast_batches(points, now)]
+
+
+def forecast_at_checkpoints(
+    points: Iterable[ForecastPoint], *, now: datetime, fetch_batch=_fetch_hourly
+) -> dict[ForecastPoint, WeatherReading]:
+    """Return readings for checkpoints covered by the hourly forecast."""
+    readings = {}
+    for url, locations in _forecast_batches(points, now):
+        payload = fetch_batch(url)
+        forecasts = payload if isinstance(payload, list) else [payload]
+        if len(forecasts) != len(locations):
             continue
-        for location, forecast in zip(batch, forecasts, strict=True):
+        for points_at_location, forecast in zip(locations, forecasts, strict=True):
             rows = _hourly_rows(forecast)
-            for point, hour, arrival in by_location[location]:
+            for point, hour, arrival in points_at_location:
                 reading = _sample_hour(rows, hour, arrival)
                 if reading is not None:
                     readings[point] = reading

@@ -2,8 +2,14 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from itertools import chain
 
-from .corridor_forecast import corridor_forecast_points, describe_corridor_forecast
-from .open_meteo import ForecastPoint, forecast_at_checkpoints
+from django.core import signing
+
+from .corridor_forecast import (
+    corridor_forecast_points,
+    describe_corridor_forecast,
+    hourly_corridor_points,
+)
+from .open_meteo import ForecastPoint, forecast_at_checkpoints, forecast_urls
 from .risk import WeatherCheckpoint, assess_route, classify_checkpoint, recommend_route
 
 
@@ -60,13 +66,17 @@ def _score_route(route, readings, load_lb):
     }, assessment
 
 
-def score_route_options(routes, *, load_lb, include_forecast=False):
-    now = datetime.now(UTC)
+def _all_points(points_by_route, corridor):
+    return chain.from_iterable(chain(points_by_route, (corridor or {}).values()))
+
+
+def _score_routes(routes, *, load_lb, start_time, corridor, batches=None):
     points_by_route = [_forecast_points(route) for route in routes]
-    start_time = now.replace(minute=0, second=0, microsecond=0)
-    corridor = corridor_forecast_points(routes, start_time) if include_forecast else {}
-    all_points = chain.from_iterable(chain(points_by_route, corridor.values()))
-    forecasts = forecast_at_checkpoints(all_points, now=now)
+    points = _all_points(points_by_route, corridor)
+    if batches is None:
+        forecasts = forecast_at_checkpoints(points, now=start_time)
+    else:
+        forecasts = forecast_at_checkpoints(points, now=start_time, fetch_batch=lambda _: next(batches))
 
     scored_routes = []
     assessments = []
@@ -84,8 +94,42 @@ def score_route_options(routes, *, load_lb, include_forecast=False):
         "routes": scored_routes,
         "recommended_route_id": recommended.route_id if recommended is not None else None,
     }
-    if include_forecast:
+    if corridor is not None:
         result["forecast"] = describe_corridor_forecast(
             corridor, forecasts, start_time=start_time, load_lb=load_lb
         )
     return result
+
+
+def score_route_options(routes, *, load_lb, include_forecast=False):
+    start_time = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    corridor = corridor_forecast_points(routes, start_time) if include_forecast else None
+    return _score_routes(routes, load_lb=load_lb, start_time=start_time, corridor=corridor)
+
+
+def prepare_browser_weather(routes, *, load_lb, include_forecast):
+    start_time = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    corridor = corridor_forecast_points(routes, start_time) if include_forecast else None
+    points = _all_points(map(_forecast_points, routes), corridor)
+    urls = forecast_urls(points, now=start_time)
+    plan = {
+        "routes": [{key: route[key] for key in ("id", "duration_minutes", "checkpoints")} for route in routes],
+        "start_time": start_time.isoformat(),
+        "corridor": list(corridor) if corridor is not None else None,
+        "load_lb": load_lb,
+        "batch_count": len(urls),
+    }
+    return {"urls": urls, "plan": signing.dumps(plan, salt="route-weather", compress=True)}
+
+
+def score_browser_weather(token, batches):
+    plan = signing.loads(token, salt="route-weather", max_age=300)
+    if len(batches) != plan["batch_count"]:
+        raise ValueError("Forecast batch count does not match the trip.")
+    start_time = datetime.fromisoformat(plan["start_time"])
+    locations = plan["corridor"]
+    corridor = hourly_corridor_points(locations, start_time) if locations is not None else None
+    return _score_routes(
+        plan["routes"], load_lb=plan["load_lb"], start_time=start_time,
+        corridor=corridor, batches=iter(batches),
+    )

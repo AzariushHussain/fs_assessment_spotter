@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, override_settings
+from django.test import Client, SimpleTestCase, override_settings
 
 from .checkpoints import METERS_PER_MILE
 from .test_open_meteo import NOW, forecast_document
@@ -252,6 +252,54 @@ class RouteOptionsTests(SimpleTestCase):
         self.assertEqual(option["geometry"]["coordinates"], [list(ORIGIN), list(DESTINATION)])
         self.assertTrue(all(checkpoint["weather"] is None for checkpoint in option["checkpoints"]))
         meteo.assert_called_once()
+
+    @patch("api.open_meteo.urlopen")
+    def test_browser_submits_weather_for_the_signed_trip_without_a_server_fetch(self, meteo):
+        self.client = Client(enforce_csrf_checks=True)
+        sample = weather_route(WAYPOINT, 3_600)
+        with patch("api.route_weather.datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            response = self.request_routes(
+                response_body({"routes": [sample]}),
+                load_lb=30_001, include_forecast=1, weather_source="browser",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn("geometry", data["routes"][0])
+        weather = data["weather_request"]
+        self.assertEqual(len(weather["urls"]), 1)
+        url = urlsplit(weather["urls"][0])
+        self.assertEqual(url.netloc, "api.open-meteo.com")
+        query = parse_qs(url.query)
+        forecast = [forecast_document(NOW, [10] * 50) for _ in query["latitude"][0].split(",")]
+        body = {"plan": weather["plan"], "batches": [forecast]}
+        endpoint = "/api/routes/weather/"
+        headers = {"X-CSRFToken": weather["csrf_token"]}
+
+        denied = self.client.post(endpoint, body, content_type="application/json")
+        self.assertEqual(denied.status_code, 403)
+        tampered = self.client.post(
+            endpoint, {**body, "plan": body["plan"] + "x"},
+            content_type="application/json", headers=headers,
+        )
+        self.assertEqual(tampered.status_code, 400)
+
+        scored = self.client.post(endpoint, body, content_type="application/json", headers=headers)
+        self.assertEqual(scored.status_code, 200)
+        result = scored.json()
+        self.assertEqual(result["recommended_route_id"], "route-1")
+        self.assertEqual(result["routes"][0]["weather_status"], "complete")
+        self.assertEqual(result["forecast"]["hour_count"], 49)
+        self.assertTrue(all(point["risk_by_hour"] == [0] * 49 for point in result["forecast"]["points"]))
+
+        unavailable = self.client.post(
+            endpoint, {**body, "batches": [None]}, content_type="application/json", headers=headers,
+        )
+        self.assertEqual(unavailable.status_code, 200)
+        self.assertIsNone(unavailable.json()["recommended_route_id"])
+        self.assertEqual(unavailable.json()["routes"][0]["weather_status"], "incomplete")
+        meteo.assert_not_called()
 
     def test_checkpoint_progress_indexes_align_across_a_shared_leg_endpoint(self):
         sample = route([ORIGIN, WAYPOINT], [WAYPOINT, DESTINATION],

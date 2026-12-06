@@ -1,12 +1,16 @@
+import json
 from datetime import UTC, datetime
 from math import isfinite
 
 from django.conf import settings
+from django.core.signing import BadSignature
 from django.http import JsonResponse
-from django.views.decorators.http import require_GET, require_safe
+from django.middleware.csrf import get_token
+from django.utils.cache import add_never_cache_headers
+from django.views.decorators.http import require_GET, require_POST, require_safe
 
 from .checkpoints import CHECKPOINT_INTERVALS
-from .route_weather import score_route_options
+from .route_weather import prepare_browser_weather, score_browser_weather, score_route_options
 from .tomtom import TomTomClient, TomTomServiceError
 
 
@@ -61,6 +65,10 @@ def route_options(request):
             status=400,
         )
 
+    weather_source = request.GET.get("weather_source", "server")
+    if weather_source not in ("server", "browser") or (weather_source == "browser" and load_lb is None):
+        return JsonResponse({"error": "Use weather_source=server or weather_source=browser with load_lb."}, status=400)
+
     if not settings.TOMTOM_API_KEY:
         return JsonResponse({"error": "Truck routing is currently unavailable."}, status=503)
 
@@ -85,8 +93,34 @@ def route_options(request):
         "routes": routes,
     }
     if load_lb is not None:
-        data.update(score_route_options(
-            routes, load_lb=load_lb, include_forecast=forecast_requested == "1"
-        ))
+        include_forecast = forecast_requested == "1"
+        if weather_source == "browser" and routes:
+            data["weather_request"] = {
+                **prepare_browser_weather(routes, load_lb=load_lb, include_forecast=include_forecast),
+                "csrf_token": get_token(request),
+            }
+        else:
+            data.update(score_route_options(routes, load_lb=load_lb, include_forecast=include_forecast))
 
-    return JsonResponse(data)
+    response = JsonResponse(data)
+    if "weather_request" in data:
+        add_never_cache_headers(response)
+    return response
+
+
+@require_POST
+def route_weather(request):
+    if request.content_type != "application/json":
+        return JsonResponse({"error": "Send the forecast as JSON."}, status=415)
+
+    try:
+        data = json.loads(request.body)
+        plan, batches = data["plan"], data["batches"]
+        if not isinstance(plan, str) or not isinstance(batches, list):
+            raise ValueError("Invalid forecast submission.")
+        result = score_browser_weather(plan, batches)
+    except BadSignature:
+        return JsonResponse({"error": "The weather request expired or is invalid. Compare routes again."}, status=400)
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return JsonResponse({"error": "Invalid forecast submission."}, status=400)
+    return JsonResponse(result)

@@ -31,6 +31,10 @@ def corridor_forecast_points(routes, start_time):
         for point in points:
             locations[(round(point["latitude"], 5), round(point["longitude"], 5))] = None
 
+    return hourly_corridor_points(locations, start_time)
+
+
+def hourly_corridor_points(locations, start_time):
     hours = [start_time + timedelta(hours=offset) for offset in range(FORECAST_HOUR_COUNT)]
     return {
         (latitude, longitude): [ForecastPoint(latitude, longitude, hour) for hour in hours]

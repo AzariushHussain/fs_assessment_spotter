@@ -120,7 +120,7 @@ The endpoint returns `400` for invalid input, `404` for an unresolved place, `50
 
 ## Trip planner and route map
 
-The React form sends the trip details to `/api/routes/`. It displays departure times in the browser's local time zone and sends the selected time to Django in UTC.
+The React form sends the trip details to `/api/routes/`. It displays departure times in the browser's local time zone and sends the selected time to Django in UTC. The planner requests `weather_source=browser`, downloads the prepared Open-Meteo batches directly from the browser, and sends the results with a short-lived signed trip plan to `POST /api/routes/weather/`. Django applies the same weather rules and ranking as the server-side API. The backend still handles TomTom requests and keeps its API key out of the browser.
 
 MapLibre draws all routes and color-coded checkpoints over the [OpenFreeMap](https://openfreemap.org/) basemap. Click a route or its summary to select it. Click a checkpoint on the map to see the ETA, risk, and weather readings. The selected route also has a checkpoint table and a breakdown of risk miles. A route with incomplete weather remains visible and shows which checkpoints have forecasts.
 
