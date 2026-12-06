@@ -21,6 +21,14 @@ docker compose run --rm backend uv run --no-sync python manage.py test
 docker compose run --rm --no-deps frontend npm run build
 ```
 
+## Deploy on Render
+
+Create a Docker Web Service from the GitHub repository. Select the `master` branch, leave Root Directory blank, and use `./Dockerfile` for Dockerfile Path. The root image builds React and serves it with WhiteNoise alongside the Django API on Gunicorn. Gunicorn listens on Render's `PORT`, and the app uses `/api/health/` as its health check path.
+
+Set `TOMTOM_API_KEY` and a generated `DJANGO_SECRET_KEY` in the Render dashboard. Render supplies the public hostname through `RENDER_EXTERNAL_HOSTNAME`. If you add a custom domain, include it in the comma-separated `DJANGO_ALLOWED_HOSTS` setting.
+
+Render's Free instance uses temporary storage for Django's SQLite database. Route comparisons don't save trips to the database, so the demo can run without a separate database service.
+
 ## Project structure
 
 - `backend/config/` holds Django settings and the root URL configuration. API endpoints live in `backend/api/`. uv manages Python 3.12 dependencies with `pyproject.toml` and `uv.lock`.
