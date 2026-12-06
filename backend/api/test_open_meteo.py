@@ -1,9 +1,10 @@
 import json
 from datetime import UTC, datetime, timedelta
+from gzip import compress
 from io import BytesIO
 from unittest import TestCase
-from unittest.mock import patch
-from urllib.error import URLError
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from .open_meteo import ForecastPoint, WeatherReading, forecast_at_checkpoints
@@ -33,8 +34,11 @@ def forecast_document(start, wind, *, rain=None, showers=None, snow=None):
     }
 
 
-def json_response(payload):
-    return BytesIO(json.dumps(payload).encode())
+def json_response(payload, *, compressed=False):
+    body = json.dumps(payload).encode()
+    response = BytesIO(compress(body) if compressed else body)
+    response.headers = {"Content-Encoding": "gzip"} if compressed else {}
+    return response
 
 
 class ForecastTests(TestCase):
@@ -49,14 +53,16 @@ class ForecastTests(TestCase):
                 showers=[20, 3.81, 25.3], snow=[20, 2.54, 7.62],
             ),
             forecast_document(START, [15, 25, 35]),
-        ])
+        ], compressed=True)
 
         readings = forecast_at_checkpoints(
             [half_hour, exact_hour, other_location, half_hour], now=NOW
         )
 
         urlopen.assert_called_once()
-        query = parse_qs(urlsplit(urlopen.call_args.args[0]).query)
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_header("Accept-encoding"), "gzip")
+        query = parse_qs(urlsplit(request.full_url).query)
         self.assertEqual(query["latitude"], ["45.52,47.61"])
         self.assertEqual(query["longitude"], ["-122.68,-122.33"])
         self.assertEqual(query["start_hour"], ["2027-01-15T16:00"])
@@ -98,15 +104,30 @@ class ForecastTests(TestCase):
 
     @patch("api.open_meteo.LOCATIONS_PER_REQUEST", 1)
     @patch("api.open_meteo.urlopen")
-    def test_a_failed_batch_preserves_forecasts_from_other_batches(self, urlopen):
+    def test_a_rate_limited_batch_preserves_forecasts_from_other_batches(self, urlopen):
         first = ForecastPoint(45.52, -122.68, START)
         second = ForecastPoint(47.61, -122.33, START)
         urlopen.side_effect = [
-            URLError("Provider unavailable"),
+            HTTPError("https://api.open-meteo.com/", 429, "Rate limited", {}, BytesIO()),
             json_response(forecast_document(START, [20, 40])),
         ]
 
-        self.assertEqual(
-            forecast_at_checkpoints([first, second], now=NOW),
-            {second: WeatherReading(20, 0, 0)},
-        )
+        with self.assertLogs("api.open_meteo", level="WARNING") as logs:
+            readings = forecast_at_checkpoints([first, second], now=NOW)
+
+        self.assertEqual(readings, {second: WeatherReading(20, 0, 0)})
+        self.assertEqual(urlopen.call_count, 2)
+        self.assertIn("HTTP 429", logs.output[0])
+
+    @patch("api.open_meteo.urlopen")
+    def test_timed_out_download_is_retried_once(self, urlopen):
+        point = ForecastPoint(45.52, -122.68, START)
+        interrupted = json_response({})
+        interrupted.read = Mock(side_effect=TimeoutError)
+        urlopen.side_effect = [interrupted, json_response(forecast_document(START, [20, 40]))]
+
+        readings = forecast_at_checkpoints([point], now=NOW)
+
+        self.assertEqual(readings, {point: WeatherReading(20, 0, 0)})
+        self.assertEqual(urlopen.call_count, 2)
+        self.assertEqual(urlopen.call_args_list[0], urlopen.call_args_list[1])

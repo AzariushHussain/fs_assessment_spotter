@@ -1,15 +1,20 @@
-import json
+import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from itertools import batched
 from math import isfinite
+from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+from zlib import error as ZlibError
+
+from .http import read_response_json
 
 
+LOGGER = logging.getLogger(__name__)
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 SECONDS_PER_HOUR = 3600
 FORECAST_DAYS = 16
@@ -35,6 +40,11 @@ def _hour_string(timestamp):
     return datetime.fromtimestamp(timestamp, UTC).strftime("%Y-%m-%dT%H:%M")
 
 
+def _read_forecast(request):
+    with urlopen(request, timeout=8) as response:
+        return read_response_json(response)
+
+
 def _fetch_hourly(locations, start_hour, end_hour):
     query = urlencode({
         "latitude": ",".join(str(latitude) for latitude, _ in locations),
@@ -47,12 +57,20 @@ def _fetch_hourly(locations, start_hour, end_hour):
         "start_hour": _hour_string(start_hour),
         "end_hour": _hour_string(end_hour),
     })
+    request = Request(f"{FORECAST_URL}?{query}", headers={"Accept-Encoding": "gzip"})
     try:
-        with urlopen(f"{FORECAST_URL}?{query}", timeout=8) as response:
-            payload = json.load(response)
-    except (OSError, HTTPException, ValueError):
-        return []
-    return payload if isinstance(payload, list) else [payload]
+        try:
+            payload = _read_forecast(request)
+        except (IncompleteRead, TimeoutError, EOFError):
+            payload = _read_forecast(request)
+    except HTTPError as error:
+        with error:
+            LOGGER.warning("Open-Meteo rejected forecast batch with HTTP %d", error.code)
+    except (OSError, HTTPException, EOFError, ValueError, ZlibError) as error:
+        LOGGER.warning("Open-Meteo forecast batch failed: %s", type(error).__name__)
+    else:
+        return payload if isinstance(payload, list) else [payload]
+    return []
 
 
 def _hourly_rows(payload):

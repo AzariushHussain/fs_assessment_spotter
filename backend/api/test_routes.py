@@ -159,8 +159,8 @@ class RouteOptionsTests(SimpleTestCase):
 
     @patch("api.open_meteo.urlopen")
     def test_weather_scoring_recommends_an_eligible_route_with_complete_data(self, meteo):
-        def sample_weather(url, *, timeout):
-            query = parse_qs(urlsplit(url).query)
+        def sample_weather(request, *, timeout):
+            query = parse_qs(urlsplit(request.full_url).query)
             start = datetime.fromisoformat(query["start_hour"][0]).replace(tzinfo=UTC)
             end = datetime.fromisoformat(query["end_hour"][0]).replace(tzinfo=UTC)
             hours = int((end - start).total_seconds() // 3600) + 1
@@ -202,8 +202,8 @@ class RouteOptionsTests(SimpleTestCase):
 
     @patch("api.open_meteo.urlopen")
     def test_corridor_hours_share_a_weather_batch_and_keep_eta_ranking(self, meteo):
-        def sample_weather(url, *, timeout):
-            query = parse_qs(urlsplit(url).query)
+        def sample_weather(request, *, timeout):
+            query = parse_qs(urlsplit(request.full_url).query)
             start = datetime.fromisoformat(query["start_hour"][0]).replace(tzinfo=UTC)
             end = datetime.fromisoformat(query["end_hour"][0]).replace(tzinfo=UTC)
             hours = int((end - start).total_seconds() // 3600) + 1

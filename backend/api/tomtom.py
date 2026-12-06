@@ -1,6 +1,4 @@
-import json
 from datetime import datetime
-from gzip import decompress
 from http.client import HTTPException, IncompleteRead
 from itertools import pairwise
 from math import isclose, isfinite
@@ -10,6 +8,7 @@ from urllib.request import Request, urlopen
 from zlib import error as ZlibError
 
 from .checkpoints import METERS_PER_MILE, RouteProgress, sample_checkpoints
+from .http import read_response_json
 
 
 GEOCODE_URL = "https://api.tomtom.com/maps/orbis/places/geocode"
@@ -115,22 +114,16 @@ def _route_summary(route, departure_time, checkpoint_interval_miles):
     return summary
 
 
-def _response_json(response):
-    if response.headers.get("Content-Encoding", "").lower() == "gzip":
-        return json.loads(decompress(response.read()))
-    return json.load(response)
-
-
 def _error_code(response):
     try:
-        return _response_json(response)["detailedError"]["code"]
+        return read_response_json(response)["detailedError"]["code"]
     except (OSError, HTTPException, EOFError, KeyError, TypeError, ValueError, ZlibError):
         return None
 
 
 def _read_json(request):
     with urlopen(request, timeout=8) as response:
-        return _response_json(response)
+        return read_response_json(response)
 
 
 def _request(request):
