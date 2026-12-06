@@ -1,11 +1,13 @@
 import json
 from datetime import datetime
-from http.client import HTTPException
+from gzip import decompress
+from http.client import HTTPException, IncompleteRead
 from itertools import pairwise
 from math import isclose, isfinite
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from zlib import error as ZlibError
 
 from .checkpoints import METERS_PER_MILE, RouteProgress, sample_checkpoints
 
@@ -113,17 +115,30 @@ def _route_summary(route, departure_time, checkpoint_interval_miles):
     return summary
 
 
+def _response_json(response):
+    if response.headers.get("Content-Encoding", "").lower() == "gzip":
+        return json.loads(decompress(response.read()))
+    return json.load(response)
+
+
 def _error_code(response):
     try:
-        return json.load(response)["detailedError"]["code"]
-    except (OSError, HTTPException, KeyError, TypeError, ValueError):
+        return _response_json(response)["detailedError"]["code"]
+    except (OSError, HTTPException, EOFError, KeyError, TypeError, ValueError, ZlibError):
         return None
+
+
+def _read_json(request):
+    with urlopen(request, timeout=8) as response:
+        return _response_json(response)
 
 
 def _request(request):
     try:
-        with urlopen(request, timeout=8) as response:
-            payload = json.load(response)
+        try:
+            payload = _read_json(request)
+        except (IncompleteRead, TimeoutError, EOFError):
+            payload = _read_json(request)
     except HTTPError as error:
         with error:
             if error.code in (401, 403):
@@ -133,7 +148,7 @@ def _request(request):
             ):
                 return {"routes": []}
         raise TomTomServiceError("TomTom request failed") from None
-    except (OSError, HTTPException, ValueError):
+    except (OSError, HTTPException, EOFError, ValueError, ZlibError):
         raise TomTomServiceError("TomTom request failed") from None
 
     if not isinstance(payload, dict):
@@ -192,7 +207,10 @@ class TomTomClient:
         if checkpoint_interval_miles is not None:
             parameters["extendedRouteRepresentation"] = ["distance", "travelTime"]
         query = urlencode(parameters, doseq=True)
-        payload = _request(f"{ROUTES_URL}/{start}:{end}/json?{query}")
+        payload = _request(Request(
+            f"{ROUTES_URL}/{start}:{end}/json?{query}",
+            headers={"Accept-Encoding": "gzip"},
+        ))
         routes = []
         seen_shapes = set()
         try:

@@ -22,7 +22,9 @@ export default function RouteResults({ trip, selectedRouteId, onSelectRoute }) {
         <span>{origin.label}</span><span aria-hidden="true">→</span><span>{destination.label}</span>
       </p>
       {routes.length === 0 ? (
-        <p className="route-notice" role="status">No truck routes found for these locations.</p>
+        <p className="route-notice" role="status">
+          No truck routes found. Try a specific origin or destination address with truck access.
+        </p>
       ) : (
         <>
           {!recommendedRouteId && (

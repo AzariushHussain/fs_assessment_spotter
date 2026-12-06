@@ -1,7 +1,9 @@
 import json
 from datetime import UTC, datetime
+from gzip import compress
+from http.client import IncompleteRead
 from io import BytesIO, StringIO
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
@@ -69,8 +71,11 @@ def weather_route(waypoint, seconds):
     return sample
 
 
-def response_body(payload):
-    return BytesIO(json.dumps(payload).encode("utf-8"))
+def response_body(payload, *, compressed=False):
+    body = json.dumps(payload).encode("utf-8")
+    response = BytesIO(compress(body) if compressed else body)
+    response.headers = {"Content-Encoding": "gzip"} if compressed else {}
+    return response
 
 
 @override_settings(TOMTOM_API_KEY="test-key")
@@ -93,10 +98,10 @@ class RouteOptionsTests(SimpleTestCase):
                 route([ORIGIN, (-122.0, 46.3), DESTINATION]),
                 route([ORIGIN, (-123.5, 46.3), DESTINATION]),
             ]
-        }))
+        }, compressed=True))
 
         self.assertEqual(response.status_code, 200)
-        origin_request, destination_request, route_url = [
+        origin_request, destination_request, route_request = [
             call.args[0] for call in self.urlopen.call_args_list
         ]
         origin_url = urlsplit(origin_request.full_url)
@@ -112,13 +117,14 @@ class RouteOptionsTests(SimpleTestCase):
         self.assertEqual(
             parse_qs(urlsplit(destination_request.full_url).query)["query"], ["Seattle, WA"]
         )
-        route_request = urlsplit(route_url)
-        self.assertEqual(route_request.netloc, "api.tomtom.com")
+        self.assertEqual(route_request.get_header("Accept-encoding"), "gzip")
+        route_url = urlsplit(route_request.full_url)
+        self.assertEqual(route_url.netloc, "api.tomtom.com")
         self.assertEqual(
-            route_request.path,
+            route_url.path,
             "/routing/1/calculateRoute/45.5166000,-122.6754000:47.6062000,-122.3321000/json",
         )
-        self.assertEqual(parse_qs(route_request.query), {
+        self.assertEqual(parse_qs(route_url.query), {
             "departAt": ["2027-01-15T16:30:00+00:00"],
             "travelMode": ["truck"],
             "vehicleCommercial": ["true"],
@@ -299,12 +305,13 @@ class RouteOptionsTests(SimpleTestCase):
         self.assertEqual([option["id"] for option in response.json()["routes"]], ["route-1"])
 
     def test_no_route_found_response_returns_empty_options(self):
+        body = response_body({"detailedError": {"code": "NO_ROUTE_FOUND"}}, compressed=True)
         error = HTTPError(
             "https://api.tomtom.com/routing/",
             400,
             "No route found",
-            {},
-            response_body({"detailedError": {"code": "NO_ROUTE_FOUND"}}),
+            body.headers,
+            body,
         )
         response = self.request_routes(error)
 
@@ -352,6 +359,31 @@ class RouteOptionsTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("test-key", response.content.decode())
+
+    def test_interrupted_routing_response_is_retried_once(self):
+        cases = ((IncompleteRead(b'{"routes":'), 200), (TimeoutError(), 502))
+        for error, expected_status in cases:
+            with self.subTest(error=type(error).__name__):
+                interrupted = BytesIO()
+                interrupted.headers = {}
+                interrupted.read = Mock(side_effect=error)
+                retry = (
+                    response_body({"routes": [route([ORIGIN, DESTINATION])]})
+                    if expected_status == 200 else TimeoutError()
+                )
+                self.urlopen.reset_mock()
+                self.urlopen.side_effect = [
+                    response_body(ORIGIN_MATCH),
+                    response_body(DESTINATION_MATCH),
+                    interrupted,
+                    retry,
+                ]
+
+                response = self.client.get("/api/routes/", QUERY)
+
+                self.assertEqual(response.status_code, expected_status)
+                self.assertEqual(self.urlopen.call_count, 4)
+                self.assertEqual(self.urlopen.call_args_list[-2], self.urlopen.call_args)
 
     def test_invalid_geometry_is_reported_as_upstream_error(self):
         response = self.request_routes(response_body({
